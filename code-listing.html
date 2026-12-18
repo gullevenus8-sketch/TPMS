@@ -1,0 +1,261 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TPMS Code Listing</title>
+<style>:root{--bg:#f3f1ea;--ink:#1c2a1f;--g:#1f5130;--card:#fff;--code:#101c14;--codeink:#dfeedd}
+@media(prefers-color-scheme:dark){:root{--bg:#101612;--ink:#e6efe6;--g:#8fd05a;--card:#18211b}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:24px 16px 60px}h1{color:var(--g);font-family:Georgia,serif}h2{color:var(--g);font-family:Georgia,serif;font-size:1.2rem;margin-top:32px}
+nav{background:var(--card);border-radius:10px;padding:8px 18px}.meta{color:#6b7a6e;font-size:.9rem}
+pre{background:var(--code);color:var(--codeink);border-radius:10px;padding:14px 0;overflow:auto;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;tab-size:4}
+code{font-family:ui-monospace,Menlo,Consolas,monospace}pre code{display:block;padding:0 14px 0 0;min-width:max-content}.ln{display:inline-block;width:3.2em;text-align:right;margin-right:14px;color:#6f8c74;user-select:none}</style></head>
+<body><div class="wrap"><h1>Tree Planting Monitoring System – Code Listing</h1><p>Key source code of the PHP + MySQL system, taken directly from the project files.</p><nav><ol><li><a href="#s1">Database connection and alphanumeric primary keys</a></li><li><a href="#s2">Password verification at login</a></li><li><a href="#s3">Role-based access control</a></li><li><a href="#s4">Transaction + row-level lock: recording a planting</a></li><li><a href="#s5">Table-level lock: stock reconciliation</a></li><li><a href="#s6">SQL JOIN report</a></li><li><a href="#s7">Database schema (all tables)</a></li></ol></nav><section id="s1"><h2>1. Database connection and alphanumeric primary keys</h2><p class="meta"><code>includes/db.php</code> lines 7–41 — PDO with prepared statements; next_id() builds keys like PLT20260125 inside a transaction.</p><pre><code><span class="ln">7</span>function db(): PDO {
+<span class="ln">8</span>    static $pdo = null;
+<span class="ln">9</span>    if ($pdo) return $pdo;
+<span class="ln">10</span>    $c = $GLOBALS[&#x27;cfg&#x27;];
+<span class="ln">11</span>    $dsn = &quot;mysql:host={$c[&#x27;db_host&#x27;]};port={$c[&#x27;db_port&#x27;]};dbname={$c[&#x27;db_name&#x27;]};charset=utf8mb4&quot;;
+<span class="ln">12</span>    try {
+<span class="ln">13</span>        $pdo = new PDO($dsn, $c[&#x27;db_user&#x27;], $c[&#x27;db_pass&#x27;], [
+<span class="ln">14</span>            PDO::ATTR_ERRMODE            =&gt; PDO::ERRMODE_EXCEPTION,
+<span class="ln">15</span>            PDO::ATTR_DEFAULT_FETCH_MODE =&gt; PDO::FETCH_ASSOC,
+<span class="ln">16</span>            PDO::ATTR_EMULATE_PREPARES   =&gt; false,
+<span class="ln">17</span>        ]);
+<span class="ln">18</span>    } catch (PDOException $e) {
+<span class="ln">19</span>        http_response_code(500);
+<span class="ln">20</span>        exit($c[&#x27;debug&#x27;] ? &#x27;DB error: &#x27; . htmlspecialchars($e-&gt;getMessage()) : &#x27;Service temporarily unavailable. Please try again later.&#x27;);
+<span class="ln">21</span>    }
+<span class="ln">22</span>    return $pdo;
+<span class="ln">23</span>}
+<span class="ln">24</span>
+<span class="ln">25</span>/**
+<span class="ln">26</span> * Generates the next ALPHANUMERIC primary key: PREFIX + YEAR + 4-digit sequence
+<span class="ln">27</span> * (e.g. PLT20260125). MUST be called inside a transaction: the
+<span class="ln">28</span> * &quot;SELECT ... FOR UPDATE&quot; locks the highest row so two concurrent requests
+<span class="ln">29</span> * cannot generate the same key.
+<span class="ln">30</span> */
+<span class="ln">31</span>function next_id(PDO $pdo, string $table, string $col, string $prefix): string {
+<span class="ln">32</span>    $allowed = [&#x27;users&#x27;=&gt;&#x27;user_id&#x27;,&#x27;species&#x27;=&gt;&#x27;species_id&#x27;,&#x27;sites&#x27;=&gt;&#x27;site_id&#x27;,&#x27;seedling_batches&#x27;=&gt;&#x27;batch_id&#x27;,
+<span class="ln">33</span>                &#x27;plantings&#x27;=&gt;&#x27;planting_id&#x27;,&#x27;monitoring_logs&#x27;=&gt;&#x27;monitoring_id&#x27;,&#x27;activity_logs&#x27;=&gt;&#x27;log_id&#x27;];
+<span class="ln">34</span>    if (($allowed[$table] ?? null) !== $col) throw new InvalidArgumentException(&#x27;Invalid table/column&#x27;);
+<span class="ln">35</span>    $stem = $prefix . date(&#x27;Y&#x27;);
+<span class="ln">36</span>    $st = $pdo-&gt;prepare(&quot;SELECT $col FROM $table WHERE $col LIKE ? ORDER BY $col DESC LIMIT 1 FOR UPDATE&quot;);
+<span class="ln">37</span>    $st-&gt;execute([$stem . &#x27;%&#x27;]);
+<span class="ln">38</span>    $last = $st-&gt;fetchColumn();
+<span class="ln">39</span>    $n = $last ? (int)substr((string)$last, strlen($stem)) + 1 : 1;
+<span class="ln">40</span>    return $stem . str_pad((string)$n, 4, &#x27;0&#x27;, STR_PAD_LEFT);
+<span class="ln">41</span>}
+</code></pre></section><section id="s2"><h2>2. Password verification at login</h2><p class="meta"><code>includes/auth.php</code> lines 34–48 — password_verify() against the stored bcrypt hash, with failed-attempt throttling.</p><pre><code><span class="ln">34</span>function attempt_login(string $email, string $password): ?array {
+<span class="ln">35</span>    $st = db()-&gt;prepare(&#x27;SELECT user_id, full_name, email, password_hash, role, status FROM users WHERE email = ? LIMIT 1&#x27;);
+<span class="ln">36</span>    $st-&gt;execute([$email]);
+<span class="ln">37</span>    $u = $st-&gt;fetch();
+<span class="ln">38</span>    // Always run a verify so response time does not reveal whether the e-mail exists.
+<span class="ln">39</span>    $hash = $u[&#x27;password_hash&#x27;] ?? &#x27;$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG&#x27;;
+<span class="ln">40</span>    $ok = password_verify($password, $hash);
+<span class="ln">41</span>    if (!$u || !$ok || $u[&#x27;status&#x27;] !== &#x27;active&#x27;) return null;
+<span class="ln">42</span>    if (password_needs_rehash($u[&#x27;password_hash&#x27;], PASSWORD_DEFAULT)) {
+<span class="ln">43</span>        db()-&gt;prepare(&#x27;UPDATE users SET password_hash = ? WHERE user_id = ?&#x27;)
+<span class="ln">44</span>            -&gt;execute([password_hash($password, PASSWORD_DEFAULT), $u[&#x27;user_id&#x27;]]);
+<span class="ln">45</span>    }
+<span class="ln">46</span>    unset($u[&#x27;password_hash&#x27;]);
+<span class="ln">47</span>    return $u;
+<span class="ln">48</span>}
+</code></pre></section><section id="s3"><h2>3. Role-based access control</h2><p class="meta"><code>includes/auth.php</code> lines 17–28 — require_role() stops the request with HTTP 403.</p><pre><code><span class="ln">17</span>/** RBAC gate: stops the request with HTTP 403 when the role is not allowed. */
+<span class="ln">18</span>function require_role(string ...$roles): void {
+<span class="ln">19</span>    require_login();
+<span class="ln">20</span>    if (!has_role(...$roles)) {
+<span class="ln">21</span>        http_response_code(403);
+<span class="ln">22</span>        $title = &#x27;Access denied&#x27;;
+<span class="ln">23</span>        require __DIR__ . &#x27;/header.php&#x27;;
+<span class="ln">24</span>        echo &#x27;&lt;section class=&quot;card narrow&quot;&gt;&lt;h1&gt;403 &amp;mdash; Access denied&lt;/h1&gt;&lt;p&gt;Your role (&lt;strong&gt;&#x27; . e(user_role()) . &#x27;&lt;/strong&gt;) is not allowed to open this page.&lt;/p&gt;&lt;p&gt;&lt;a class=&quot;btn&quot; href=&quot;dashboard.php&quot;&gt;Back to dashboard&lt;/a&gt;&lt;/p&gt;&lt;/section&gt;&#x27;;
+<span class="ln">25</span>        require __DIR__ . &#x27;/footer.php&#x27;;
+<span class="ln">26</span>        exit;
+<span class="ln">27</span>    }
+<span class="ln">28</span>}
+</code></pre></section><section id="s4"><h2>4. Transaction + row-level lock: recording a planting</h2><p class="meta"><code>plantings.php</code> lines 15–43 — START TRANSACTION, SELECT ... FOR UPDATE on the batch, COMMIT or ROLLBACK.</p><pre><code><span class="ln">15</span>function create_planting(PDO $pdo, string $uid, string $site, string $batch, int $qty, string $date, ?string $notes): string {
+<span class="ln">16</span>    $pdo-&gt;beginTransaction();                                   // START TRANSACTION
+<span class="ln">17</span>    try {
+<span class="ln">18</span>        $b = $pdo-&gt;prepare(&#x27;SELECT quantity_available FROM seedling_batches WHERE batch_id = ? FOR UPDATE&#x27;);
+<span class="ln">19</span>        $b-&gt;execute([$batch]);
+<span class="ln">20</span>        $avail = $b-&gt;fetchColumn();
+<span class="ln">21</span>        if ($avail === false) throw new RuntimeException(&#x27;Seedling batch not found.&#x27;);
+<span class="ln">22</span>        if ($qty &gt; (int)$avail) throw new RuntimeException(&quot;Not enough seedlings in batch $batch (available: $avail, requested: $qty).&quot;);
+<span class="ln">23</span>
+<span class="ln">24</span>        $s = $pdo-&gt;prepare(&#x27;SELECT status FROM sites WHERE site_id = ? LOCK IN SHARE MODE&#x27;);   // shared lock: site cannot be closed mid-transaction
+<span class="ln">25</span>        $s-&gt;execute([$site]);
+<span class="ln">26</span>        $status = $s-&gt;fetchColumn();
+<span class="ln">27</span>        if ($status === false) throw new RuntimeException(&#x27;Planting site not found.&#x27;);
+<span class="ln">28</span>        if ($status === &#x27;Closed&#x27;) throw new RuntimeException(&#x27;This site is closed for planting.&#x27;);
+<span class="ln">29</span>        if ($status === &#x27;Fully Planted&#x27;) throw new RuntimeException(&#x27;This site is already marked as fully planted.&#x27;);
+<span class="ln">30</span>
+<span class="ln">31</span>        $id = next_id($pdo, &#x27;plantings&#x27;, &#x27;planting_id&#x27;, &#x27;PLT&#x27;);
+<span class="ln">32</span>        $pdo-&gt;prepare(&#x27;UPDATE seedling_batches SET quantity_available = quantity_available - ? WHERE batch_id = ?&#x27;)-&gt;execute([$qty, $batch]);
+<span class="ln">33</span>        $pdo-&gt;prepare(&#x27;INSERT INTO plantings (planting_id, site_id, batch_id, planted_by, quantity, planting_date, notes) VALUES (?,?,?,?,?,?,?)&#x27;)
+<span class="ln">34</span>            -&gt;execute([$id, $site, $batch, $uid, $qty, $date, $notes]);
+<span class="ln">35</span>        log_activity($uid, &#x27;CREATE_PLANTING&#x27;, &#x27;planting&#x27;, $id, &quot;Planted $qty from $batch at $site (COMMIT)&quot;);
+<span class="ln">36</span>        $pdo-&gt;commit();                                          // COMMIT
+<span class="ln">37</span>        return $id;
+<span class="ln">38</span>    } catch (Throwable $e) {
+<span class="ln">39</span>        if ($pdo-&gt;inTransaction()) $pdo-&gt;rollBack();             // ROLLBACK
+<span class="ln">40</span>        try { log_activity($uid, &#x27;ROLLBACK&#x27;, &#x27;planting&#x27;, null, &#x27;Create planting failed: &#x27; . $e-&gt;getMessage()); } catch (Throwable $ignore) {}
+<span class="ln">41</span>        throw $e;
+<span class="ln">42</span>    }
+<span class="ln">43</span>}
+</code></pre></section><section id="s5"><h2>5. Table-level lock: stock reconciliation</h2><p class="meta"><code>batches.php</code> lines 40–54 — LOCK TABLES ... WRITE / UNLOCK TABLES.</p><pre><code><span class="ln">40</span>        } elseif ($act === &#x27;reconcile&#x27;) {
+<span class="ln">41</span>            /**
+<span class="ln">42</span>             * TABLE-LEVEL LOCKING: LOCK TABLES ... WRITE blocks every other session from reading
+<span class="ln">43</span>             * or writing seedling_batches while stock is recomputed from the plantings table.
+<span class="ln">44</span>             */
+<span class="ln">45</span>            $pdo-&gt;exec(&#x27;LOCK TABLES seedling_batches WRITE, plantings READ&#x27;);
+<span class="ln">46</span>            try {
+<span class="ln">47</span>                $n = $pdo-&gt;exec(&#x27;UPDATE seedling_batches SET quantity_available =
+<span class="ln">48</span>                      quantity_total - COALESCE((SELECT SUM(plantings.quantity) FROM plantings WHERE plantings.batch_id = seedling_batches.batch_id), 0)&#x27;);
+<span class="ln">49</span>            } finally {
+<span class="ln">50</span>                $pdo-&gt;exec(&#x27;UNLOCK TABLES&#x27;);
+<span class="ln">51</span>            }
+<span class="ln">52</span>            log_activity($me[&#x27;id&#x27;], &#x27;RECONCILE_STOCK&#x27;, &#x27;batch&#x27;, null, &quot;Table lock: recalculated stock for $n batch rows (COMMIT)&quot;);
+<span class="ln">53</span>            flash(&quot;Stock reconciled under a table lock ($n batch row&quot; . ($n === 1 ? &#x27;&#x27; : &#x27;s&#x27;) . &#x27; corrected).&#x27;);
+<span class="ln">54</span>        }
+</code></pre></section><section id="s6"><h2>6. SQL JOIN report</h2><p class="meta"><code>reports.php</code> lines 7–13 — Five-table JOIN with GROUP BY.</p><pre><code><span class="ln">7</span>$bySpecies = $pdo-&gt;query(&#x27;SELECT sp.common_name, sp.category, COUNT(*) plantings, SUM(p.quantity) planted,
+<span class="ln">8</span>        SUM(CASE WHEN l.monitoring_id IS NOT NULL THEN p.quantity END) monitored, SUM(l.trees_alive) alive
+<span class="ln">9</span>    FROM plantings p
+<span class="ln">10</span>    JOIN seedling_batches b ON b.batch_id = p.batch_id
+<span class="ln">11</span>    JOIN species sp ON sp.species_id = b.species_id &#x27; . LATEST_LOG_JOIN . &#x27;
+<span class="ln">12</span>    GROUP BY sp.species_id, sp.common_name, sp.category
+<span class="ln">13</span>    ORDER BY planted DESC LIMIT 15&#x27;)-&gt;fetchAll();
+</code></pre></section><section id="s7"><h2>7. Database schema (all tables)</h2><p class="meta"><code>database/schema.sql</code> lines 33–170 — Tables, alphanumeric CHAR(11) keys, foreign keys and CHECK constraints.</p><pre><code><span class="ln">33</span>-- ------------------------------------------------------------
+<span class="ln">34</span>CREATE TABLE users (
+<span class="ln">35</span>  user_id        CHAR(11)     NOT NULL,
+<span class="ln">36</span>  full_name      VARCHAR(100) NOT NULL,
+<span class="ln">37</span>  email          VARCHAR(120) NOT NULL,
+<span class="ln">38</span>  password_hash  VARCHAR(255) NOT NULL,                 -- password_hash() / bcrypt, never plain text
+<span class="ln">39</span>  role           ENUM(&#x27;admin&#x27;,&#x27;coordinator&#x27;,&#x27;volunteer&#x27;) NOT NULL DEFAULT &#x27;volunteer&#x27;,
+<span class="ln">40</span>  status         ENUM(&#x27;active&#x27;,&#x27;inactive&#x27;) NOT NULL DEFAULT &#x27;active&#x27;,
+<span class="ln">41</span>  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+<span class="ln">42</span>  PRIMARY KEY (user_id),
+<span class="ln">43</span>  UNIQUE KEY uq_users_email (email),
+<span class="ln">44</span>  KEY idx_users_role (role)
+<span class="ln">45</span>) ENGINE=InnoDB;
+<span class="ln">46</span>
+<span class="ln">47</span>-- ------------------------------------------------------------
+<span class="ln">48</span>-- species : catalogue of tree species
+<span class="ln">49</span>-- ------------------------------------------------------------
+<span class="ln">50</span>CREATE TABLE species (
+<span class="ln">51</span>  species_id       CHAR(11)     NOT NULL,
+<span class="ln">52</span>  common_name      VARCHAR(80)  NOT NULL,
+<span class="ln">53</span>  scientific_name  VARCHAR(120) NOT NULL,
+<span class="ln">54</span>  category         ENUM(&#x27;Forest/Timber&#x27;,&#x27;Fruit&#x27;,&#x27;Mangrove&#x27;,&#x27;Agroforestry&#x27;,&#x27;Bamboo/Palm&#x27;) NOT NULL,
+<span class="ln">55</span>  growth_rate      ENUM(&#x27;Slow&#x27;,&#x27;Medium&#x27;,&#x27;Fast&#x27;) NOT NULL DEFAULT &#x27;Medium&#x27;,
+<span class="ln">56</span>  maturity_years   TINYINT UNSIGNED NOT NULL DEFAULT 5,
+<span class="ln">57</span>  description      VARCHAR(255) NULL,
+<span class="ln">58</span>  PRIMARY KEY (species_id),
+<span class="ln">59</span>  UNIQUE KEY uq_species_scientific (scientific_name),
+<span class="ln">60</span>  KEY idx_species_category (category)
+<span class="ln">61</span>) ENGINE=InnoDB;
+<span class="ln">62</span>
+<span class="ln">63</span>-- ------------------------------------------------------------
+<span class="ln">64</span>-- sites : planting locations
+<span class="ln">65</span>-- ------------------------------------------------------------
+<span class="ln">66</span>CREATE TABLE sites (
+<span class="ln">67</span>  site_id         CHAR(11)     NOT NULL,
+<span class="ln">68</span>  site_name       VARCHAR(120) NOT NULL,
+<span class="ln">69</span>  municipality    VARCHAR(80)  NOT NULL,
+<span class="ln">70</span>  site_type       ENUM(&#x27;Upland Reforestation&#x27;,&#x27;Watershed&#x27;,&#x27;Riverbank&#x27;,&#x27;Coastal / Mangrove&#x27;,&#x27;School Ground&#x27;,&#x27;Agroforestry Farm&#x27;,&#x27;Park / Roadside&#x27;) NOT NULL,
+<span class="ln">71</span>  area_hectares   DECIMAL(8,2) NOT NULL DEFAULT 1.00,
+<span class="ln">72</span>  latitude        DECIMAL(9,6) NULL,
+<span class="ln">73</span>  longitude       DECIMAL(9,6) NULL,
+<span class="ln">74</span>  status          ENUM(&#x27;Available&#x27;,&#x27;Planting&#x27;,&#x27;Fully Planted&#x27;,&#x27;Closed&#x27;) NOT NULL DEFAULT &#x27;Available&#x27;,
+<span class="ln">75</span>  coordinator_id  CHAR(11)     NOT NULL,
+<span class="ln">76</span>  created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+<span class="ln">77</span>  PRIMARY KEY (site_id),
+<span class="ln">78</span>  UNIQUE KEY uq_sites_name (site_name),
+<span class="ln">79</span>  KEY idx_sites_municipality (municipality),
+<span class="ln">80</span>  KEY idx_sites_status (status),
+<span class="ln">81</span>  CONSTRAINT fk_sites_coordinator FOREIGN KEY (coordinator_id) REFERENCES users (user_id)
+<span class="ln">82</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">83</span>  CONSTRAINT chk_sites_area CHECK (area_hectares &gt; 0)
+<span class="ln">84</span>) ENGINE=InnoDB;
+<span class="ln">85</span>
+<span class="ln">86</span>-- ------------------------------------------------------------
+<span class="ln">87</span>-- seedling_batches : nursery stock. quantity_available is the value that is
+<span class="ln">88</span>-- row-locked (SELECT ... FOR UPDATE) while seedlings are allocated to plantings.
+<span class="ln">89</span>-- ------------------------------------------------------------
+<span class="ln">90</span>CREATE TABLE seedling_batches (
+<span class="ln">91</span>  batch_id            CHAR(11)     NOT NULL,
+<span class="ln">92</span>  species_id          CHAR(11)     NOT NULL,
+<span class="ln">93</span>  source_nursery      VARCHAR(120) NOT NULL,
+<span class="ln">94</span>  date_received       DATE         NOT NULL,
+<span class="ln">95</span>  quantity_total      INT UNSIGNED NOT NULL,
+<span class="ln">96</span>  quantity_available  INT UNSIGNED NOT NULL,
+<span class="ln">97</span>  received_by         CHAR(11)     NOT NULL,
+<span class="ln">98</span>  PRIMARY KEY (batch_id),
+<span class="ln">99</span>  KEY idx_batches_species (species_id),
+<span class="ln">100</span>  KEY idx_batches_date (date_received),
+<span class="ln">101</span>  CONSTRAINT fk_batches_species FOREIGN KEY (species_id) REFERENCES species (species_id)
+<span class="ln">102</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">103</span>  CONSTRAINT fk_batches_user FOREIGN KEY (received_by) REFERENCES users (user_id)
+<span class="ln">104</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">105</span>  CONSTRAINT chk_batches_qty CHECK (quantity_total &gt; 0 AND quantity_available &lt;= quantity_total)
+<span class="ln">106</span>) ENGINE=InnoDB;
+<span class="ln">107</span>
+<span class="ln">108</span>-- ------------------------------------------------------------
+<span class="ln">109</span>-- plantings : one planting activity (a quantity of one batch planted at one site)
+<span class="ln">110</span>-- MAJOR TRANSACTION TABLE
+<span class="ln">111</span>-- ------------------------------------------------------------
+<span class="ln">112</span>CREATE TABLE plantings (
+<span class="ln">113</span>  planting_id    CHAR(11)     NOT NULL,
+<span class="ln">114</span>  site_id        CHAR(11)     NOT NULL,
+<span class="ln">115</span>  batch_id       CHAR(11)     NOT NULL,
+<span class="ln">116</span>  planted_by     CHAR(11)     NOT NULL,
+<span class="ln">117</span>  quantity       INT UNSIGNED NOT NULL,
+<span class="ln">118</span>  planting_date  DATE         NOT NULL,
+<span class="ln">119</span>  notes          VARCHAR(255) NULL,
+<span class="ln">120</span>  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+<span class="ln">121</span>  PRIMARY KEY (planting_id),
+<span class="ln">122</span>  KEY idx_plantings_site (site_id),
+<span class="ln">123</span>  KEY idx_plantings_batch (batch_id),
+<span class="ln">124</span>  KEY idx_plantings_date (planting_date),
+<span class="ln">125</span>  CONSTRAINT fk_plantings_site  FOREIGN KEY (site_id)    REFERENCES sites (site_id)
+<span class="ln">126</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">127</span>  CONSTRAINT fk_plantings_batch FOREIGN KEY (batch_id)   REFERENCES seedling_batches (batch_id)
+<span class="ln">128</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">129</span>  CONSTRAINT fk_plantings_user  FOREIGN KEY (planted_by) REFERENCES users (user_id)
+<span class="ln">130</span>    ON UPDATE CASCADE ON DELETE RESTRICT,
+<span class="ln">131</span>  CONSTRAINT chk_plantings_qty CHECK (quantity &gt; 0)
+<span class="ln">132</span>) ENGINE=InnoDB;
+<span class="ln">133</span>
+<span class="ln">134</span>-- ------------------------------------------------------------
+<span class="ln">135</span>-- monitoring_logs : periodic survival/health checks of a planting
+<span class="ln">136</span>-- MAJOR TRANSACTION TABLE.  Deleting a planting removes its logs (CASCADE).
+<span class="ln">137</span>-- ------------------------------------------------------------
+<span class="ln">138</span>CREATE TABLE monitoring_logs (
+<span class="ln">139</span>  monitoring_id  CHAR(11)     NOT NULL,
+<span class="ln">140</span>  planting_id    CHAR(11)     NOT NULL,
+<span class="ln">141</span>  monitored_by   CHAR(11)     NOT NULL,
+<span class="ln">142</span>  monitor_date   DATE         NOT NULL,
+<span class="ln">143</span>  trees_alive    INT UNSIGNED NOT NULL,
+<span class="ln">144</span>  avg_height_cm  DECIMAL(7,1) NOT NULL DEFAULT 0,
+<span class="ln">145</span>  health_status  ENUM(&#x27;Excellent&#x27;,&#x27;Good&#x27;,&#x27;Fair&#x27;,&#x27;Poor&#x27;) NOT NULL,
+<span class="ln">146</span>  remarks        VARCHAR(255) NULL,
+<span class="ln">147</span>  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+<span class="ln">148</span>  PRIMARY KEY (monitoring_id),
+<span class="ln">149</span>  KEY idx_mon_planting (planting_id),
+<span class="ln">150</span>  KEY idx_mon_date (monitor_date),
+<span class="ln">151</span>  CONSTRAINT fk_mon_planting FOREIGN KEY (planting_id)  REFERENCES plantings (planting_id)
+<span class="ln">152</span>    ON UPDATE CASCADE ON DELETE CASCADE,
+<span class="ln">153</span>  CONSTRAINT fk_mon_user     FOREIGN KEY (monitored_by) REFERENCES users (user_id)
+<span class="ln">154</span>    ON UPDATE CASCADE ON DELETE RESTRICT
+<span class="ln">155</span>) ENGINE=InnoDB;
+<span class="ln">156</span>
+<span class="ln">157</span>-- ------------------------------------------------------------
+<span class="ln">158</span>-- activity_logs : audit trail (commits, rollbacks, failed logins)
+<span class="ln">159</span>-- ------------------------------------------------------------
+<span class="ln">160</span>CREATE TABLE activity_logs (
+<span class="ln">161</span>  log_id      CHAR(11)     NOT NULL,
+<span class="ln">162</span>  user_id     CHAR(11)     NULL,
+<span class="ln">163</span>  action      VARCHAR(40)  NOT NULL,
+<span class="ln">164</span>  entity      VARCHAR(40)  NOT NULL,
+<span class="ln">165</span>  entity_id   CHAR(11)     NULL,
+<span class="ln">166</span>  details     VARCHAR(255) NULL,
+<span class="ln">167</span>  ip_address  VARCHAR(45)  NULL,
+<span class="ln">168</span>  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+<span class="ln">169</span>  PRIMARY KEY (log_id),
+<span class="ln">170</span>  KEY idx_act_user (user_id),
+</code></pre></section></div></body></html>
