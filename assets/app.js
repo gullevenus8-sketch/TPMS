@@ -1499,9 +1499,9 @@ async function remove(kind, id) {
 
         try {
             var response = await fetch(
-                'http://localhost:3000' +
-                endpoints[kind] +
-                encodeURIComponent(id),
+    'https://tpms-zvee.onrender.com' +
+    endpoints[kind] +
+    encodeURIComponent(id),
                 {
                     method: 'DELETE',
                     credentials: 'include'
