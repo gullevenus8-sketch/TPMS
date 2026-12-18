@@ -154,7 +154,10 @@ app.get('/api/test-db', async (req, res) => {
 
     } catch (error) {
         console.error('MYSQL ERROR:', error.code, error.message);
-
+        console.log('DB USER:', process.env.DB_USER);
+console.log('DB NAME:', process.env.DB_NAME);
+console.log('DB PASSWORD EXISTS:', !!process.env.DB_PASSWORD);
+console.log('DB PASSWORD LENGTH:', process.env.DB_PASSWORD?.length);
         res.status(500).json({
             success: false,
             message: 'MySQL connection failed.',
