@@ -1405,8 +1405,8 @@ batch: async function (f) {
 
     try {
         var url = isEditing
-            ? 'http://localhost:3000/api/batches/' + encodeURIComponent(f.id)
-            : 'http://localhost:3000/api/batches';
+    ? 'https://tpms-zvee.onrender.com/api/batches/' + encodeURIComponent(f.id)
+    : 'https://tpms-zvee.onrender.com/api/batches';
 
         var response = await fetch(url, {
             method: isEditing ? 'PUT' : 'POST',
