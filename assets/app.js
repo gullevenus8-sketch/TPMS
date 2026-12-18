@@ -13,7 +13,7 @@
 
 async function loadSharedData() {
     const response = await fetch(
-        'http://localhost:3000/api/data',
+        'https://tpms-zvee.onrender.com/api/data',
         {
             method: 'GET',
             credentials: 'include'
