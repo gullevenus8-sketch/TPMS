@@ -8,15 +8,16 @@ require('dotenv').config();
 const JWT_SECRET = process.env.JWT_SECRET;
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const cors = require('cors');
+
 app.use(cors({
-    origin: [
-        'http://localhost',
-        'http://127.0.0.1:5500',
-        'https://webproject-production-e8d6c6dc.up.railway.app'
-    ],
-    credentials: true
+  origin: ['https://webproject-production-fa4170d8.up.railway.app'],
+  methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
+  allowedHeaders: ['Content-Type','Authorization'],
+  credentials: true
 }));
+const PORT = process.env.PORT || 3000;
+
 app.use(express.json({ limit: '5mb' }));
 const cookieParser = require('cookie-parser');
 app.use(cookieParser());
