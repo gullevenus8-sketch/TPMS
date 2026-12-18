@@ -651,7 +651,7 @@ app.get('/api/data', requireAuth, async (req, res) => {
             db.query('SELECT * FROM batches'),
             db.query('SELECT * FROM plantings'),
             db.query('SELECT * FROM monitoring'),
-            db.query('SELECT * FROM activity')
+            Promise.resolve([[]])
         ]);
 
         const speciesData = species[0].map(item => ({
