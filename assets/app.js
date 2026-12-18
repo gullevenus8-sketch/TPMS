@@ -1340,8 +1340,8 @@ species: async function (f) {
     try {
         var response = await fetch(
             existingSpecies
-                ? 'http://localhost:3000/api/species/' + encodeURIComponent(speciesId)
-                : 'http://localhost:3000/api/species',
+    ? 'https://tpms-zvee.onrender.com/api/species/' + encodeURIComponent(speciesId)
+    : 'https://tpms-zvee.onrender.com/api/species',
             {
                 method: existingSpecies ? 'PUT' : 'POST',
                 credentials: 'include',
