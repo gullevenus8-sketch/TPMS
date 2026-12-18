@@ -962,7 +962,7 @@ login: async function (f) {
       }
 
       try {
-        var response = await fetch('http://localhost:3000/api/auth/login', {
+        var response = await fetch('https://YOUR-RENDER-BACKEND.onrender.com/api/auth/login', {
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
@@ -1009,7 +1009,7 @@ return '/dashboard';
     }
 
     try {
-        var response = await fetch('http://localhost:3000/api/auth/register', {
+        var response = await fetch('https://tpms-zvee.onrender.com/api/auth/register', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
