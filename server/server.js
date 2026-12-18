@@ -10,7 +10,11 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const app = express();
 const PORT = process.env.PORT || 3000;
 app.use(cors({
-    origin: 'http://localhost',
+    origin: [
+        'http://localhost',
+        'http://127.0.0.1:5500',
+        'https://webproject-production-e8d6c6dc.up.railway.app'
+    ],
     credentials: true
 }));
 app.use(express.json({ limit: '5mb' }));

@@ -962,7 +962,7 @@ login: async function (f) {
       }
 
       try {
-        var response = await fetch('https://YOUR-RENDER-BACKEND.onrender.com/api/auth/login', {
+        var response = await fetch('https://tpms-zvee.onrender.com/api/auth/login', {
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
@@ -1736,7 +1736,7 @@ document.addEventListener('click', async function (e) {
   window.addEventListener('hashchange', render);
 
   // Ask PHP whether this browser still has a valid server-side login session.
-  fetch('http://localhost:3000/api/auth/me', { credentials: 'include' })
+  fetch('http://tpms-zvee.onrender.com/api/auth/me', { credentials: 'include' })
     .then(function (response) { return response.json(); })
     .then(async function (result) {
       if (result && result.success && result.user) {
