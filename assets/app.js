@@ -1064,8 +1064,8 @@ planting: async function (f) {
         var isEditing = !!f.id;
 
         var url = isEditing
-            ? 'http://localhost:3000/api/plantings/' + encodeURIComponent(f.id)
-            : 'http://localhost:3000/api/plantings';
+    ? 'https://tpms-zvee.onrender.com/api/plantings/' + encodeURIComponent(f.id)
+    : 'https://tpms-zvee.onrender.com/api/plantings';
 
         var payload = isEditing
             ? {
