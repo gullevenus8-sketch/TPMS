@@ -1,6 +1,6 @@
-
 # Environment variables and secrets
 server/.env
+server/.env.railway
 .env
 
 # Dependencies

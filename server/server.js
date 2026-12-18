@@ -527,8 +527,86 @@ app.get('/api/users', requireAdmin, async (req, res) => {
 });
 
 // CREATE USER API
+
 app.post('/api/users', requireAdmin, async (req, res) => {
-    // Create accounts
+    try {
+        const {
+            full_name,
+            username,
+            email,
+            password,
+            role
+        } = req.body;
+
+        if (!full_name || !username || !email || !password || !role) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please complete all fields.'
+            });
+        }
+
+        if (!['admin', 'coordinator', 'volunteer'].includes(role)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid account role.'
+            });
+        }
+
+        if (password.length < 8) {
+            return res.status(400).json({
+                success: false,
+                message: 'Password must be at least 8 characters.'
+            });
+        }
+
+        const [existing] = await db.query(
+            `SELECT user_id FROM users
+             WHERE username = ? OR email = ?`,
+            [username.trim(), email.trim()]
+        );
+
+        if (existing.length > 0) {
+            return res.status(409).json({
+                success: false,
+                message: 'Username or email already exists.'
+            });
+        }
+
+        const passwordHash = await bcrypt.hash(password, 12);
+
+        const [result] = await db.query(
+            `INSERT INTO users
+             (full_name, username, email, password_hash, role)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+                full_name.trim(),
+                username.trim(),
+                email.trim(),
+                passwordHash,
+                role
+            ]
+        );
+
+        res.status(201).json({
+            success: true,
+            message: 'Account created successfully.',
+            user: {
+                user_id: result.insertId,
+                full_name,
+                username,
+                email,
+                role
+            }
+        });
+
+    } catch (error) {
+        console.error('Create user error:', error);
+
+        res.status(500).json({
+            success: false,
+            message: 'Failed to create account.'
+        });
+    }
 });
 
 // GET SHARED TPMS DATA
