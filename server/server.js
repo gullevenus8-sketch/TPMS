@@ -339,8 +339,8 @@ app.post('/api/auth/login', async (req, res) => {
        // Set secure login cookie
 res.cookie('tpms_token', token, {
     httpOnly: true,
-    secure: false,
-    sameSite: 'lax',
+    secure: true,
+    sameSite: 'none',
     maxAge: 24 * 60 * 60 * 1000,
     path: '/'
 });
@@ -372,7 +372,7 @@ app.post('/api/auth/logout', (req, res) => {
     res.clearCookie('tpms_token', {
         httpOnly: true,
         secure: false,
-        sameSite: 'lax',
+        sameSite: 'none',
         path: '/'
     });
 
