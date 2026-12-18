@@ -141,7 +141,7 @@ app.get('/', (req, res) => {
 
 // Test MySQL
 app.get('/api/test-db', async (req, res) => {
-    try {
+     try {
         const [rows] = await db.query(
             'SELECT DATABASE() AS database_name'
         );
@@ -151,10 +151,15 @@ app.get('/api/test-db', async (req, res) => {
             message: 'MySQL connected successfully!',
             database: rows[0].database_name
         });
+
     } catch (error) {
+        console.error('MYSQL ERROR:', error.code, error.message);
+
         res.status(500).json({
             success: false,
-            message: 'MySQL connection failed.'
+            message: 'MySQL connection failed.',
+            errorCode: error.code || 'UNKNOWN',
+            errorMessage: error.message
         });
     }
 });
