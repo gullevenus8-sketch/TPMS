@@ -1242,8 +1242,8 @@ site: async function (f) {
     try {
         var response = await fetch(
             existingSite
-                ? 'http://localhost:3000/api/sites/' + encodeURIComponent(f.id)
-                : 'http://localhost:3000/api/sites',
+    ? 'https://tpms-zvee.onrender.com/api/sites/' + encodeURIComponent(f.id)
+    : 'https://tpms-zvee.onrender.com/api/sites',
             {
                 method: existingSite ? 'PUT' : 'POST',
                 credentials: 'include',
