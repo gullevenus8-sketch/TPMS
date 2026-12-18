@@ -460,7 +460,7 @@ app.get('/api/data', requireAuth, async (req, res) => {
             `),
 
             db.query('SELECT * FROM monitoring'),
-            db.query('SELECT * FROM activity')
+            Promise.resolve([[]])
         ]);
 
         // Rebuild site_ids for each species.
