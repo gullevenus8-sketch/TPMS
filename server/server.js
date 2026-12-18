@@ -145,27 +145,30 @@ app.get('/', (req, res) => {
 
 // Test MySQL
 app.get('/api/test-db', async (req, res) => {
-     try {
-        const [rows] = await db.query(
-            'SELECT DATABASE() AS database_name'
-        );
+    try {
+        const [rows] = await db.query(`
+            SELECT
+                DATABASE() AS database_name,
+                @@hostname AS mysql_server
+        `);
+
+        const [tables] = await db.query(`
+            SHOW TABLES LIKE 'users'
+        `);
 
         res.json({
             success: true,
-            message: 'MySQL connected successfully!',
-            database: rows[0].database_name
+            database: rows[0].database_name,
+            mysql_server: rows[0].mysql_server,
+            users_table_exists: tables.length > 0
         });
 
     } catch (error) {
-        console.error('MYSQL ERROR:', error.code, error.message);
-        console.log('DB USER:', process.env.DB_USER);
-console.log('DB NAME:', process.env.DB_NAME);
-console.log('DB PASSWORD EXISTS:', !!process.env.DB_PASSWORD);
-console.log('DB PASSWORD LENGTH:', process.env.DB_PASSWORD?.length);
+        console.error('MYSQL ERROR:', error);
+
         res.status(500).json({
             success: false,
-            message: 'MySQL connection failed.',
-            errorCode: error.code || 'UNKNOWN',
+            errorCode: error.code,
             errorMessage: error.message
         });
     }
