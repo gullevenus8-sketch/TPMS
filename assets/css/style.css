@@ -99,6 +99,11 @@ code{font:.82rem ui-monospace,Menlo,Consolas,monospace;background:#f0eee2;paddin
 .b-Good,.b-Planting{background:#e3f1b9;color:#4a5e0f}
 .b-Fair{background:#fdeeba;color:#7a5200}
 .b-Poor,.b-Closed,.b-inactive{background:#f9d6d2;color:#8d1f1a}
+.order-status-ordered{background:#fff0c2;color:#805600}
+.order-status-preparing{background:#e8e8d0;color:#53620a}
+.order-status-in-transit{background:#d9eafb;color:#174e7a}
+.order-status-delivered{background:#d9f0cb;color:#1d5a24}
+.order-status-planted{background:#bfe4bd;color:#14532d}
 .role-admin{background:#fde9b2;color:#6b4a00} .role-coordinator{background:#cfe7f7;color:#0e4a73} .role-volunteer{background:#dff0d0;color:#1d5a24}
 .topbar .role{color:#fff}
 .bar-row{display:flex;align-items:center;gap:10px;margin:7px 0;font-size:.9rem}

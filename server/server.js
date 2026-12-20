@@ -80,6 +80,36 @@ function requireRole(...allowedRoles) {
         next();
     };
 }
+
+async function acquireNextBatchId(connection) {
+    const [lockRows] = await connection.query(
+        "SELECT GET_LOCK('tpms_batches_id_generation', 10) AS acquired"
+    );
+
+    if (Number(lockRows[0].acquired) !== 1) {
+        const error = new Error('Batch ID generation is busy. Please try again.');
+        error.statusCode = 503;
+        throw error;
+    }
+
+    try {
+        const [existingBatches] = await connection.query(
+            `SELECT batch_id FROM batches
+             WHERE batch_id REGEXP '^BAT-[0-9]+$'`
+        );
+        let highestNumber = 0;
+
+        for (const row of existingBatches) {
+            const match = row.batch_id.match(/^BAT-(\d+)$/);
+            if (match) highestNumber = Math.max(highestNumber, Number(match[1]));
+        }
+
+        return `BAT-${String(highestNumber + 1).padStart(3, '0')}`;
+    } catch (error) {
+        await connection.query("SELECT RELEASE_LOCK('tpms_batches_id_generation')");
+        throw error;
+    }
+}
 // ADMINISTRATOR PERMISSION
 function requireAdmin(req, res, next) {
     requireAuth(req, res, () => {
@@ -452,6 +482,10 @@ app.get('/api/data', requireAuth, async (req, res) => {
                     Site AS site_name,
                     Planted AS quantity,
                     Alive AS trees_alive,
+                    species_id,
+                    order_source,
+                    batch_status,
+                    order_managed,
                     plantedBy,
                     planted_by_user_id AS planted_by,
                     notes
@@ -1503,6 +1537,22 @@ app.put(
             connection = await db.getConnection();
             await connection.beginTransaction();
 
+            const [managedOrders] = await connection.query(
+                `SELECT ID
+                 FROM plantings_db
+                 WHERE batch_id = ? AND order_managed = 1
+                 LIMIT 1`,
+                [batchId]
+            );
+
+            if (managedOrders.length > 0) {
+                await connection.rollback();
+                return res.status(409).json({
+                    success: false,
+                    message: 'Edit this batch from its seedling order on the Plantings page.'
+                });
+            }
+
             // Find and lock the existing batch.
             const [batches] = await connection.query(
                 `SELECT batch_id, quantity_total, quantity_available
@@ -1625,6 +1675,22 @@ app.delete(
             connection = await db.getConnection();
             await connection.beginTransaction();
 
+            const [managedOrders] = await connection.query(
+                `SELECT ID
+                 FROM plantings_db
+                 WHERE batch_id = ? AND order_managed = 1
+                 LIMIT 1`,
+                [batchId]
+            );
+
+            if (managedOrders.length > 0) {
+                await connection.rollback();
+                return res.status(409).json({
+                    success: false,
+                    message: 'Delete this batch from its seedling order on the Plantings page.'
+                });
+            }
+
             const [result] = await connection.query(
                 'DELETE FROM batches WHERE batch_id = ?',
                 [batchId]
@@ -1707,6 +1773,14 @@ app.delete(
 // PLANTINGS API
 // ==========================================
 
+const PLANTING_ORDER_STATUSES = [
+    'Ordered',
+    'Preparing',
+    'In Transit',
+    'Delivered',
+    'Planted'
+];
+
 // CREATE NEW PLANTING
 app.post(
     '/api/plantings',
@@ -1715,30 +1789,36 @@ app.post(
     async (req, res) => {
 
         const {
-            batch_id,
+            species_id,
             site_id,
             quantity,
             planting_date,
+            order_source,
+            batch_status,
             notes
         } = req.body;
 
-        const plantedQuantity = Number(quantity);
+        const orderQuantity = Number(quantity);
 
         // Validate submitted information.
         if (
-            typeof batch_id !== 'string' ||
-            !batch_id.trim() ||
+            typeof species_id !== 'string' ||
+            !species_id.trim() ||
             typeof site_id !== 'string' ||
             !site_id.trim() ||
-            !Number.isInteger(plantedQuantity) ||
-            plantedQuantity <= 0 ||
+            !Number.isInteger(orderQuantity) ||
+            orderQuantity <= 0 ||
             typeof planting_date !== 'string' ||
             !/^\d{4}-\d{2}-\d{2}$/.test(planting_date) ||
-            isNaN(Date.parse(planting_date + 'T00:00:00Z'))
+            isNaN(Date.parse(planting_date + 'T00:00:00Z')) ||
+            typeof order_source !== 'string' ||
+            !order_source.trim() ||
+            order_source.trim().length > 150 ||
+            !PLANTING_ORDER_STATUSES.includes(batch_status)
         ) {
             return res.status(400).json({
                 success: false,
-                message: 'Please provide a valid batch, site, quantity, and planting date.'
+                message: 'Please provide a valid species, nursery, site, quantity, order date, and status.'
             });
         }
 
@@ -1753,49 +1833,25 @@ app.post(
         }
 
         let connection;
+        let lockAcquired = false;
 
         try {
             connection = await db.getConnection();
             await connection.beginTransaction();
 
-            // Lock the batch so simultaneous planting requests
-            // cannot use the same remaining stock.
-            const [batches] = await connection.query(
-                `SELECT
-                    b.batch_id,
-                    b.species_id,
-                    b.quantity_available,
-                    s.common_name
-                 FROM batches b
-                 INNER JOIN species s
-                    ON s.species_id = b.species_id
-                 WHERE b.batch_id = ?
-                 FOR UPDATE`,
-                [batch_id.trim()]
+            const [speciesRows] = await connection.query(
+                'SELECT species_id, common_name FROM species WHERE species_id = ?',
+                [species_id.trim()]
             );
 
-            if (batches.length === 0) {
+            if (speciesRows.length === 0) {
                 await connection.rollback();
-
                 return res.status(404).json({
                     success: false,
-                    message: 'Selected seedling batch was not found.'
+                    message: 'Selected species was not found.'
                 });
             }
 
-            const batch = batches[0];
-
-            // Check available seedlings.
-            if (Number(batch.quantity_available) < plantedQuantity) {
-                await connection.rollback();
-
-                return res.status(400).json({
-                    success: false,
-                    message: `Not enough seedlings. Available stock: ${batch.quantity_available}.`
-                });
-            }
-
-            // Get the selected planting site.
             const [sites] = await connection.query(
                 `SELECT site_id, site_name
                  FROM sites
@@ -1812,9 +1868,41 @@ app.post(
                 });
             }
 
+            const species = speciesRows[0];
             const site = sites[0];
+            let batchId = null;
+            let dateReceived = null;
 
-            // Save the planting record.
+            if (batch_status === 'Delivered' || batch_status === 'Planted') {
+                batchId = await acquireNextBatchId(connection);
+                lockAcquired = true;
+                const [dates] = await connection.query('SELECT CURRENT_DATE AS received_date');
+                dateReceived = dates[0].received_date;
+
+                await connection.query(
+                    `INSERT INTO batches
+                    (
+                        batch_id,
+                        species_id,
+                        source_nursery,
+                        date_received,
+                        quantity_total,
+                        quantity_available,
+                        received_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        batchId,
+                        species.species_id,
+                        order_source.trim(),
+                        dateReceived,
+                        orderQuantity,
+                        batch_status === 'Delivered' ? orderQuantity : 0,
+                        req.user.user_id
+                    ]
+                );
+            }
+
             const [result] = await connection.query(
                 `INSERT INTO plantings_db
                 (
@@ -1827,55 +1915,49 @@ app.post(
                     Alive,
                     plantedBy,
                     planted_by_user_id,
-                    notes
+                    notes,
+                    species_id,
+                    order_source,
+                    batch_status,
+                    order_managed
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
-                    batch.batch_id,
+                    batchId,
                     site.site_id,
                     planting_date,
-                    batch.common_name,
+                    species.common_name,
                     site.site_name,
-                    plantedQuantity,
-                    plantedQuantity,
+                    orderQuantity,
+                    batch_status === 'Planted' ? orderQuantity : 0,
                     req.user.full_name,
                     req.user.user_id,
-                    notes ? notes.trim() : null
+                    notes ? notes.trim() : null,
+                    species.species_id,
+                    order_source.trim(),
+                    batch_status,
+                    1
                 ]
             );
 
-            // Deduct the seedlings from available batch stock.
-            const [stockUpdate] = await connection.query(
-                `UPDATE batches
-                 SET quantity_available = quantity_available - ?
-                 WHERE batch_id = ?
-                   AND quantity_available >= ?`,
-                [
-                    plantedQuantity,
-                    batch.batch_id,
-                    plantedQuantity
-                ]
-            );
-
-            if (stockUpdate.affectedRows !== 1) {
-                throw new Error('Unable to update seedling stock.');
-            }
-
-            // Save both operations together.
             await connection.commit();
 
             res.status(201).json({
                 success: true,
-                message: 'Planting record successfully saved!',
+                message: 'Seedling order successfully saved!',
                 planting: {
                     planting_id: result.insertId,
-                    batch_id: batch.batch_id,
+                    batch_id: batchId,
                     site_id: site.site_id,
                     planting_date,
-                    species_name: batch.common_name,
+                    species_id: species.species_id,
+                    species_name: species.common_name,
                     site_name: site.site_name,
-                    quantity: plantedQuantity,
-                    trees_alive: plantedQuantity,
+                    quantity: orderQuantity,
+                    trees_alive: batch_status === 'Planted' ? orderQuantity : 0,
+                    order_source: order_source.trim(),
+                    batch_status,
+                    order_managed: 1,
                     plantedBy: req.user.full_name,
                     planted_by: req.user.user_id,
                     notes: notes ? notes.trim() : null
@@ -1887,15 +1969,24 @@ app.post(
                 await connection.rollback();
             }
 
-            console.error('Create planting error:', error);
+            console.error('Create seedling order error:', error);
 
-            res.status(500).json({
+            res.status(error.statusCode || 500).json({
                 success: false,
-                message: 'Failed to save planting record.'
+                message: error.statusCode ? error.message : 'Failed to save seedling order.'
             });
 
         } finally {
             if (connection) {
+                if (lockAcquired) {
+                    try {
+                        await connection.query(
+                            "SELECT RELEASE_LOCK('tpms_batches_id_generation')"
+                        );
+                    } catch (lockError) {
+                        console.error('Batch ID lock release error:', lockError);
+                    }
+                }
                 connection.release();
             }
         }
@@ -1906,25 +1997,41 @@ app.post(
 app.put(
     '/api/plantings/:id',
     requireAuth,
-    requireRole('admin', 'coordinator'),
+    requireRole('admin', 'coordinator', 'volunteer'),
     async (req, res) => {
 
         const plantingId = Number(req.params.id);
-        const { site_id, quantity, planting_date, notes } = req.body;
+        const {
+            species_id,
+            site_id,
+            quantity,
+            planting_date,
+            order_source,
+            batch_status,
+            notes
+        } = req.body;
         const newQuantity = Number(quantity);
 
         if (
             !Number.isInteger(plantingId) ||
             plantingId <= 0 ||
-            !site_id ||
+            typeof species_id !== 'string' ||
+            !species_id.trim() ||
+            typeof site_id !== 'string' ||
+            !site_id.trim() ||
             !Number.isInteger(newQuantity) ||
             newQuantity <= 0 ||
             typeof planting_date !== 'string' ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(planting_date)
+            !/^\d{4}-\d{2}-\d{2}$/.test(planting_date) ||
+            isNaN(Date.parse(planting_date + 'T00:00:00Z')) ||
+            typeof order_source !== 'string' ||
+            !order_source.trim() ||
+            order_source.trim().length > 150 ||
+            !PLANTING_ORDER_STATUSES.includes(batch_status)
         ) {
             return res.status(400).json({
                 success: false,
-                message: 'Please provide valid planting information.'
+                message: 'Please provide valid seedling order information.'
             });
         }
 
@@ -1936,6 +2043,7 @@ app.put(
         }
 
         let connection;
+        let lockAcquired = false;
 
         try {
             connection = await db.getConnection();
@@ -1956,13 +2064,40 @@ app.put(
             }
 
             const planting = rows[0];
+            const managedOrder = Number(planting.order_managed) === 1;
             const oldQuantity = Number(planting.Planted);
-            const difference = newQuantity - oldQuantity;
+            const oldStatus = planting.batch_status || 'Planted';
+            const oldStatusIndex = PLANTING_ORDER_STATUSES.indexOf(oldStatus);
+            const newStatusIndex = PLANTING_ORDER_STATUSES.indexOf(batch_status);
 
-            // Check the new site.
+            if (!['admin', 'coordinator'].includes(req.user.role) &&
+                Number(planting.planted_by_user_id) !== Number(req.user.user_id)) {
+                await connection.rollback();
+                return res.status(403).json({
+                    success: false,
+                    message: 'You may only update your own seedling orders.'
+                });
+            }
+
+            if (newStatusIndex < oldStatusIndex) {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: 'Batch status cannot move backwards.'
+                });
+            }
+
+            if (!managedOrder && species_id.trim() !== String(planting.species_id || '')) {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: 'The species on an existing planting cannot be changed.'
+                });
+            }
+
             const [sites] = await connection.query(
                 'SELECT site_id, site_name FROM sites WHERE site_id = ?',
-                [site_id]
+                [site_id.trim()]
             );
 
             if (sites.length === 0) {
@@ -1973,7 +2108,19 @@ app.put(
                 });
             }
 
-            // Do not allow planted quantity below the latest alive count.
+            const [speciesRows] = await connection.query(
+                'SELECT species_id, common_name FROM species WHERE species_id = ?',
+                [species_id.trim()]
+            );
+
+            if (speciesRows.length === 0) {
+                await connection.rollback();
+                return res.status(404).json({
+                    success: false,
+                    message: 'Selected species was not found.'
+                });
+            }
+
             const [logs] = await connection.query(
                 `SELECT trees_alive
                  FROM monitoring
@@ -1991,39 +2138,148 @@ app.put(
                 });
             }
 
-            // Lock the batch and adjust its available stock.
-            if (difference !== 0) {
+            let batchId = planting.batch_id;
+            let existingBatch = null;
+            if (batchId) {
+                const [batchRows] = await connection.query(
+                    `SELECT batch_id, quantity_total, quantity_available
+                     FROM batches
+                     WHERE batch_id = ?
+                     FOR UPDATE`,
+                    [batchId]
+                );
+                existingBatch = batchRows[0] || null;
+            }
+
+            if (managedOrder && newStatusIndex >= PLANTING_ORDER_STATUSES.indexOf('Delivered')) {
+                const [dates] = await connection.query('SELECT CURRENT_DATE AS received_date');
+                if (!existingBatch) {
+                    batchId = await acquireNextBatchId(connection);
+                    lockAcquired = true;
+                    await connection.query(
+                        `INSERT INTO batches
+                        (
+                            batch_id,
+                            species_id,
+                            source_nursery,
+                            date_received,
+                            quantity_total,
+                            quantity_available,
+                            received_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                        [
+                            batchId,
+                            species_id.trim(),
+                            order_source.trim(),
+                            dates[0].received_date,
+                            newQuantity,
+                            batch_status === 'Delivered' ? newQuantity : 0,
+                            req.user.user_id
+                        ]
+                    );
+                    existingBatch = {
+                        batch_id: batchId,
+                        quantity_total: newQuantity,
+                        quantity_available: batch_status === 'Delivered' ? newQuantity : 0
+                    };
+                } else {
+                    const difference = newQuantity - oldQuantity;
+                    let newAvailable = Number(existingBatch.quantity_available);
+
+                    if (batch_status === 'Delivered') {
+                        newAvailable = oldStatus === 'Delivered'
+                            ? newAvailable + difference
+                            : newQuantity;
+                    } else if (oldStatus === 'Delivered') {
+                        newAvailable -= newQuantity;
+                    } else if (oldStatus === 'Planted') {
+                        newAvailable -= difference;
+                    }
+
+                    if (newAvailable < 0) {
+                        await connection.rollback();
+                        return res.status(400).json({
+                            success: false,
+                            message: 'There are not enough delivered seedlings for this quantity.'
+                        });
+                    }
+
+                    const newTotal = batch_status === 'Delivered'
+                        ? Number(existingBatch.quantity_total) + difference
+                        : Number(existingBatch.quantity_total);
+                    if (newTotal < 0) {
+                        await connection.rollback();
+                        return res.status(400).json({
+                            success: false,
+                            message: 'Batch quantity cannot be negative.'
+                        });
+                    }
+
+                    await connection.query(
+                        `UPDATE batches
+                         SET species_id = ?,
+                             source_nursery = ?,
+                             quantity_total = ?,
+                             quantity_available = ?,
+                             date_received = COALESCE(date_received, ?)
+                         WHERE batch_id = ?`,
+                        [
+                            species_id.trim(),
+                            order_source.trim(),
+                            newTotal,
+                            newAvailable,
+                            dates[0].received_date,
+                            batchId
+                        ]
+                    );
+                }
+            } else if (!managedOrder && batchId && newQuantity !== oldQuantity) {
+                const difference = newQuantity - oldQuantity;
                 const [stock] = await connection.query(
                     `UPDATE batches
                      SET quantity_available = quantity_available - ?
                      WHERE batch_id = ?
                        AND quantity_available >= ?`,
-                    [
-                        difference,
-                        planting.batch_id,
-                        Math.max(difference, 0)
-                    ]
+                    [difference, batchId, Math.max(difference, 0)]
                 );
 
                 if (difference > 0 && stock.affectedRows !== 1) {
-                    throw new Error('Not enough seedlings available in this batch.');
+                    await connection.rollback();
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Not enough seedlings available in this batch.'
+                    });
                 }
             }
 
-            // Update the planting record.
             await connection.query(
                 `UPDATE plantings_db
-                 SET site_id = ?,
+                 SET batch_id = ?,
+                     site_id = ?,
                      Site = ?,
                      Date = ?,
+                     Species = ?,
                      Planted = ?,
+                     Alive = ?,
+                     species_id = ?,
+                     order_source = ?,
+                     batch_status = ?,
                      notes = ?
                  WHERE ID = ?`,
                 [
-                    site_id,
+                    batchId,
+                    site_id.trim(),
                     sites[0].site_name,
                     planting_date,
+                    speciesRows[0].common_name,
                     newQuantity,
+                    batch_status === 'Planted'
+                        ? (logs.length ? Number(logs[0].trees_alive) : newQuantity)
+                        : 0,
+                    species_id.trim(),
+                    order_source.trim(),
+                    batch_status,
                     notes ? notes.trim() : null,
                     plantingId
                 ]
@@ -2033,21 +2289,32 @@ app.put(
 
             res.json({
                 success: true,
-                message: 'Planting record successfully updated!'
+                message: 'Seedling order successfully updated!'
             });
 
         } catch (error) {
             if (connection) await connection.rollback();
 
-            console.error('Update planting error:', error);
+            console.error('Update seedling order error:', error);
 
-            res.status(500).json({
+            res.status(error.statusCode || 500).json({
                 success: false,
-                message: error.message || 'Failed to update planting record.'
+                message: error.statusCode ? error.message : 'Failed to update seedling order.'
             });
 
         } finally {
-            if (connection) connection.release();
+            if (connection) {
+                if (lockAcquired) {
+                    try {
+                        await connection.query(
+                            "SELECT RELEASE_LOCK('tpms_batches_id_generation')"
+                        );
+                    } catch (lockError) {
+                        console.error('Batch ID lock release error:', lockError);
+                    }
+                }
+                connection.release();
+            }
         }
     }
 );
@@ -2113,7 +2380,7 @@ app.post(
 
             // Find and lock the planting record.
             const [plantings] = await connection.query(
-                `SELECT ID, Date, Planted
+                `SELECT ID, Date, Planted, batch_status
                  FROM plantings_db
                  WHERE ID = ?
                  FOR UPDATE`,
@@ -2130,6 +2397,14 @@ app.post(
             }
 
             const planting = plantings[0];
+
+            if ((planting.batch_status || 'Planted') !== 'Planted') {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: 'A seedling order must be marked Planted before it can be monitored.'
+                });
+            }
 
             // Trees alive cannot exceed trees planted.
             if (alive > Number(planting.Planted)) {

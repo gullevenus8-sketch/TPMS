@@ -102,6 +102,24 @@ function save() {
     return m;
   }
   function speciesOfBatch(bid) { var b = by(S.batches, 'batch_id', bid); return b ? by(S.species, 'species_id', b.species_id) : null; }
+  function speciesOfPlanting(planting) { return speciesOfBatch(planting.batch_id) || by(S.species, 'species_id', planting.species_id); }
+  function isOrderBatch(bid) { return S.plantings.some(function (p) { return p.batch_id === bid && Number(p.order_managed) === 1; }); }
+  var ORDER_STATUSES = [
+    { value: 'Ordered', label: 'Order Placed', className: 'ordered' },
+    { value: 'Preparing', label: 'In Nursery / Preparing', className: 'preparing' },
+    { value: 'In Transit', label: 'On the Way / In Transit', className: 'in-transit' },
+    { value: 'Delivered', label: 'Delivered', className: 'delivered' },
+    { value: 'Planted', label: 'Planted', className: 'planted' }
+  ];
+  function orderStatus(planting) { return planting.batch_status || 'Planted'; }
+  function orderStatusBadge(status) {
+    var option = ORDER_STATUSES.filter(function (s) { return s.value === status; })[0] || ORDER_STATUSES[4];
+    return '<span class="badge order-status order-status-' + option.className + '">' + esc(option.label) + '</span>';
+  }
+  function orderSource(planting) {
+    var batch = by(S.batches, 'batch_id', planting.batch_id);
+    return planting.order_source || (batch && batch.source_nursery) || '';
+  }
   function name(uid) { var u = by(S.users, 'user_id', uid); return u ? u.full_name : '—'; }
   function opt(v, label, sel) { return '<option value="' + esc(v) + '"' + (sel ? ' selected' : '') + '>' + esc(label) + '</option>'; }
   function parse() {
@@ -147,8 +165,15 @@ function save() {
   // ---------- stats
   function stats() {
     var ll = latestLogs(), planted = 0, ma = 0, mp = 0, spSet = {}, siteSet = {};
-    S.plantings.forEach(function (p) { planted += p.quantity; var l = ll[p.planting_id]; if (l) { ma += l.trees_alive; mp += p.quantity; } var sp = speciesOfBatch(p.batch_id); if (sp) spSet[sp.species_id] = 1; });
-    return { planted: planted, plantings: S.plantings.length, alive: ma, monitored: mp, species: Object.keys(spSet).length,
+    S.plantings.forEach(function (p) {
+      if (orderStatus(p) !== 'Planted') return;
+      planted += p.quantity;
+      var l = ll[p.planting_id];
+      if (l) { ma += l.trees_alive; mp += p.quantity; }
+      var sp = speciesOfPlanting(p);
+      if (sp) spSet[sp.species_id] = 1;
+    });
+    return { planted: planted, plantings: S.plantings.filter(function (p) { return orderStatus(p) === 'Planted'; }).length, alive: ma, monitored: mp, species: Object.keys(spSet).length,
       sites: S.sites.filter(function (s) { return s.status === 'Available' || s.status === 'Planting'; }).length,
       vols: S.users.filter(function (u) {
     return u.role === 'volunteer';
@@ -164,7 +189,7 @@ function save() {
       (user() ? '<a class="btn" href="#/dashboard">Open dashboard</a>' : '<a class="btn" href="#/register">Join as a volunteer</a><a class="btn ghost" href="#/login">Log in</a>') + '</div>' +
       '<svg class="art" viewBox="0 0 420 260" aria-hidden="true"><ellipse cx="210" cy="250" rx="230" ry="26" fill="#2a6a31" opacity=".6"/><g fill="#8fd05a"><path d="M90 60c-30 25-50 50-50 85a50 50 0 0 0 35 47v50h30v-50a50 50 0 0 0 35-47c0-35-20-60-50-85z" opacity=".9"/></g><g fill="#bfe58f"><path d="M230 20c-38 32-62 62-62 104a62 62 0 0 0 44 59v67h36v-67a62 62 0 0 0 44-59c0-42-24-72-62-104z"/></g><g fill="#6dbb45"><path d="M350 85c-24 20-40 40-40 68a40 40 0 0 0 28 38v39h24v-39a40 40 0 0 0 28-38c0-28-16-48-40-68z"/></g></svg></section>' +
       '<section class="section">' + kpis(s, [num(s.planted), 'Trees planted'], [pct(s.alive, s.monitored), 'Survival rate (monitored plantings)'], [num(s.sites), 'Active planting sites'], [num(s.species), 'Tree species planted']).replace(' style="margin-bottom:20px"', '') + '</section>' +
-      '<section class="section"><h2>How it works</h2><ol class="steps"><li><h3>Register sites</h3><p>Coordinators map planting areas such as watersheds, riverbanks, mangrove shorelines and school grounds.</p></li><li><h3>Stock seedlings</h3><p>Nursery batches are logged per species so available stock is always known.</p></li><li><h3>Record plantings</h3><p>Volunteers log what was planted where. Stock is deducted automatically and safely.</p></li><li><h3>Monitor survival</h3><p>Follow-up visits record trees alive, height and health to measure real impact.</p></li></ol></section>';
+      '<section class="section"><h2>How it works</h2><ol class="steps"><li><h3>Register sites</h3><p>Coordinators map planting areas such as watersheds, riverbanks, mangrove shorelines and school grounds.</p></li><li><h3>Stock seedlings</h3><p>Nursery batches are logged per species so available stock is always known.</p></li><li><h3>Track seedling orders</h3><p>Record the species, nursery, destination and quantity, then update the status as seedlings are prepared, delivered and planted.</p></li><li><h3>Monitor survival</h3><p>Follow-up visits record trees alive, height and health to measure real impact.</p></li></ol></section>';
   };
   pages['/login'] = function () {
     return '<section class="card narrow"><h1>Log in</h1><form data-form="login" novalidate><p><label for="identifier">Username or e-mail</label><input id="identifier" name="identifier" required autocomplete="username"></p><p><label for="password">Password</label><input id="password" name="password" type="password" required autocomplete="current-password"></p><p><button class="btn" type="submit">Log in</button></p></form><p class="hint">No account yet? <a href="#/register">Join as a volunteer</a>.</p></section>';
@@ -174,204 +199,151 @@ function save() {
   };
   pages['/dashboard'] = function () {
       var s = stats(), u = user(), months = {}, health = { Excellent: 0, Good: 0, Fair: 0, Poor: 0 }, ll = latestLogs();
-    S.plantings.forEach(function (p) { var k = p.planting_date.slice(0, 7); months[k] = (months[k] || 0) + p.quantity; });
+    S.plantings.forEach(function (p) {
+      if (orderStatus(p) !== 'Planted') return;
+      var k = p.planting_date.slice(0, 7);
+      months[k] = (months[k] || 0) + p.quantity;
+    });
     var keys = Object.keys(months).sort().slice(-12), maxM = Math.max.apply(null, keys.map(function (k) { return months[k]; }).concat([1]));
     S.monitoring.forEach(function (l) { health[l.health_status]++; });
     var ht = Math.max(1, S.monitoring.length);
         var low = S.batches.filter(function (b) { return b.quantity_available < 0.2 * b.quantity_total; }).sort(function (a, b) { return a.quantity_available - b.quantity_available; }).slice(0, 5);
-    var recent = S.plantings.slice().sort(function (a, b) { return a.planting_date < b.planting_date ? 1 : a.planting_date > b.planting_date ? -1 : (a.planting_id < b.planting_id ? 1 : -1); }).slice(0, 8);
+    var recent = S.plantings.filter(function (p) { return orderStatus(p) === 'Planted'; }).sort(function (a, b) { return a.planting_date < b.planting_date ? 1 : a.planting_date > b.planting_date ? -1 : (a.planting_id < b.planting_id ? 1 : -1); }).slice(0, 8);
     var mine = '';
-    if (role() === 'volunteer') { var mp = S.plantings.filter(function (p) { return p.planted_by === u.user_id; }); mine = '<div class="card"><h2>My contribution</h2><p>You have recorded <strong>' + num(mp.length) + '</strong> planting' + (mp.length === 1 ? '' : 's') + ' (<strong>' + num(mp.reduce(function (a, p) { return a + p.quantity; }, 0)) + '</strong> trees).</p></div>'; }
-    return '<div class="pagehead"><div><h1>Dashboard</h1><p>Hello, ' + esc(u.full_name) + ' — here is how the planting programme is doing.</p></div><div class="actions"><a class="btn" href="#/plantings">+ Record planting</a><a class="btn ghost" href="#/monitoring">+ Monitoring visit</a></div></div>' +
+    if (role() === 'volunteer') { var mp = S.plantings.filter(function (p) { return p.planted_by === u.user_id && orderStatus(p) === 'Planted'; }); mine = '<div class="card"><h2>My contribution</h2><p>You have recorded <strong>' + num(mp.length) + '</strong> planting' + (mp.length === 1 ? '' : 's') + ' (<strong>' + num(mp.reduce(function (a, p) { return a + p.quantity; }, 0)) + '</strong> trees).</p></div>'; }
+    return '<div class="pagehead"><div><h1>Dashboard</h1><p>Hello, ' + esc(u.full_name) + ' — here is how the planting programme is doing.</p></div><div class="actions"><a class="btn" href="#/plantings">+ Record seedling order</a><a class="btn ghost" href="#/monitoring">+ Monitoring visit</a></div></div>' +
       kpis(s, [num(s.planted), 'Trees planted (' + num(s.plantings) + ' records)'], [pct(s.alive, s.monitored), 'Survival rate (latest monitoring)'], [num(s.sites), 'Active sites'], [num(s.vols), 'Active volunteers']) + mine +
       '<div class="grid g2"><div class="card"><h2>Trees planted per month</h2>' + keys.map(function (k) { return '<div class="bar-row"><span class="lbl">' + k + '</span><span class="track"><i style="width:' + Math.round(months[k] / maxM * 100) + '%"></i></span><span class="val">' + num(months[k]) + '</span></div>'; }).join('') + '</div>' +
       '<div class="card"><h2>Tree health (all monitoring logs)</h2>' + ['Excellent', 'Good', 'Fair', 'Poor'].map(function (h) { return '<div class="bar-row"><span class="lbl">' + badge(h) + '</span><span class="track"><i style="width:' + Math.round(health[h] / ht * 100) + '%"></i></span><span class="val">' + health[h] + ' (' + Math.round(health[h] / ht * 100) + '%)</span></div>'; }).join('') +
       '<h3 style="margin-top:18px">Low seedling stock</h3>' + (low.map(function (b) { var sp = speciesOfBatch(b.batch_id); return '<div class="bar-row"><span class="lbl">' + esc(sp.common_name) + '</span><span class="track"><i style="width:' + Math.round(b.quantity_available / b.quantity_total * 100) + '%;background:#c98a00"></i></span><span class="val">' + num(b.quantity_available) + ' left</span></div>'; }).join('') || '<p class="hint">All batches are well stocked.</p>') + '</div></div>' +
       '<div class="card"><h2>Latest plantings</h2><div class="tablewrap"><table class="stack"><thead><tr><th>ID</th><th>Date</th><th>Species</th><th>Site</th><th class="num">Trees</th><th>By</th></tr></thead><tbody>' +
-      recent.map(function (r) { var sp = speciesOfBatch(r.batch_id), st = by(S.sites, 'site_id', r.site_id); return '<tr><td data-label="ID"><code>' + r.planting_id + '</code></td><td data-label="Date">' + r.planting_date + '</td><td data-label="Species">' + esc(sp && sp.common_name) + '</td><td data-label="Site">' + esc(st && st.site_name) + '</td><td class="num" data-label="Trees">' + num(r.quantity) + '</td><td data-label="By">' + esc(name(r.planted_by)) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+      recent.map(function (r) { var sp = speciesOfPlanting(r), st = by(S.sites, 'site_id', r.site_id); return '<tr><td data-label="ID"><code>' + r.planting_id + '</code></td><td data-label="Date">' + r.planting_date + '</td><td data-label="Species">' + esc(sp && sp.common_name || r.species_name || '—') + '</td><td data-label="Site">' + esc(st && st.site_name || r.site_name || '—') + '</td><td class="num" data-label="Trees">' + num(r.quantity) + '</td><td data-label="By">' + esc(name(r.planted_by)) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
   };
 
   
 pages['/plantings'] = function (P) {
     var p = P.p, ll = latestLogs(), u = user();
     var edit = p.edit
-    ? S.plantings.find(function (r) {
-        return String(r.planting_id) === String(p.edit);
-    })
-    : null;
-    console.log('Edit parameter:', p.edit);
-console.log('Plantings:', S.plantings);
-console.log('Selected record:', edit);
-
+        ? S.plantings.filter(function (r) { return String(r.planting_id) === String(p.edit); })[0]
+        : null;
     if (edit && !canModify(edit.planted_by)) edit = null;
 
+    var sites = (S.sites || []).filter(function (s) { return s.status !== 'Closed' && s.status !== 'Fully Planted'; });
+    var nurseries = [];
+    (S.batches || []).forEach(function (b) {
+        if (b.source_nursery && nurseries.indexOf(b.source_nursery) === -1) nurseries.push(b.source_nursery);
+    });
     var rows = S.plantings.map(function (r) {
-        return {
-            r: r,
-            sp: speciesOfBatch(r.batch_id),
-            st: by(S.sites, 'site_id', r.site_id),
-            l: ll[r.planting_id]
-        };
-    })
-    .filter(function (x) {
+        var source = orderSource(r);
+        var sp = speciesOfPlanting(r);
+        var st = by(S.sites, 'site_id', r.site_id);
+        var status = orderStatus(r);
+        return { r: r, sp: sp, st: st, l: ll[r.planting_id], source: source, status: status };
+    }).filter(function (x) {
         return has([
             x.r.planting_id,
             x.sp && x.sp.common_name,
             x.st && x.st.site_name,
-            name(x.r.planted_by)
+            name(x.r.planted_by),
+            x.source,
+            x.status,
+            (ORDER_STATUSES.filter(function (s) { return s.value === x.status; })[0] || {}).label
         ], p.q) &&
         (!p.site || x.r.site_id === p.site) &&
+        (!p.status || x.status === p.status) &&
         (p.mine !== '1' || x.r.planted_by === u.user_id);
-    })
-    .sort(function (a, b) {
+    }).sort(function (a, b) {
         return a.r.planting_date < b.r.planting_date ? 1 :
             a.r.planting_date > b.r.planting_date ? -1 : 0;
     });
-
     var pg = paginate(rows, p);
-
-var batches = (S.batches || []).filter(function (b) {
-    return Number(b.quantity_available) > 0;
-});
-var sites = (S.sites || []).filter(function (s) { return s.status !== 'Closed' && s.status !== 'Fully Planted'; });
-
-var form = '<details class="card" id="new"' + (edit ? ' open' : '') + '>' +
-    '<summary>' + (edit ? 'Edit planting ' + edit.planting_id : '+ Record a new planting') + '</summary>' +
-    '<form data-form="planting">' +
-    '<input type="hidden" name="id" value="' + (edit ? edit.planting_id : '') + '">' +
-    '<div class="fgrid">' +
-
-    '<div><label>Planting date</label>' +
-    '<input type="date" name="planting_date" required max="' + today() + '" value="' +
-    (edit ? String(edit.planting_date).slice(0, 10) : today()) + '"></div>' +
-
-    '<div><label>Seedling batch</label>' +
-    '<select name="batch_id" ' + (edit ? 'disabled' : 'required') + '>' +
-    '<option value="">Choose a batch...</option>' +
-    batches.map(function (b) {
-        return opt(b.batch_id, b.batch_id + ' - ' + b.quantity_available + ' available');
-    }).join('') +
-    '</select></div>' +
-
-    '<div><label>Planting site</label>' +
-    '<select name="site_id" required>' +
-    '<option value="">Choose a site...</option>' +
-    sites.map(function (s) {
-        return opt(s.site_id, s.site_name, edit && edit.site_id === s.site_id);
-    }).join('') +
-    '</select></div>' +
-
-    '<div><label>Quantity planted</label>' +
-    '<input type="number" name="quantity" min="1" required value="' +
-    (edit ? edit.quantity : '') + '"></div>' +
-
-    '<div class="full"><label>Notes</label>' +
-    '<input type="text" name="notes" value="' +
-    esc(edit ? edit.notes || '' : '') + '"></div>' +
-
-    '</div><p class="actions">' +
-    '<button class="btn" type="submit">' +
-    (edit ? 'Save changes' : 'Record planting') +
-    '</button>' +
-    (edit ? '<a class="btn ghost" href="#/plantings">Cancel</a>' : '') +
-    '</p></form></details>';
-
-
-   
+    var editSpecies = edit && speciesOfPlanting(edit);
+    var canEditSpecies = !edit || Number(edit.order_managed) === 1;
+    var currentStatus = edit ? orderStatus(edit) : 'Ordered';
+    var currentStatusIndex = ORDER_STATUSES.map(function (s) { return s.value; }).indexOf(currentStatus);
+    var form = '<details class="card" id="new"' + (edit ? ' open' : '') + '>' +
+        '<summary>' + (edit ? 'Edit seedling order ' + esc(edit.planting_id) : '+ Record a new seedling order') + '</summary>' +
+        '<form data-form="planting">' +
+        '<input type="hidden" name="id" value="' + (edit ? esc(edit.planting_id) : '') + '">' +
+        '<div class="fgrid">' +
+        '<div><label for="order_date">Order date</label>' +
+        '<input id="order_date" type="date" name="planting_date" required max="' + today() + '" value="' +
+        (edit ? esc(String(edit.planting_date).slice(0, 10)) : today()) + '"></div>' +
+        '<div><label for="species_id">Species</label><select id="species_id" name="species_id" required' +
+        (canEditSpecies ? '' : ' disabled') + '>' +
+        '<option value="">Choose species...</option>' +
+        (S.species || []).slice().sort(function (a, b) { return a.common_name < b.common_name ? -1 : 1; }).map(function (s) {
+            return opt(s.species_id, s.common_name, edit && edit.species_id === s.species_id || editSpecies && editSpecies.species_id === s.species_id);
+        }).join('') + '</select>' +
+        (canEditSpecies ? '' : '<input type="hidden" name="species_id" value="' + esc(edit.species_id || editSpecies && editSpecies.species_id || '') + '">') +
+        '</div>' +
+        '<div><label for="order_source">Order source / nursery location</label>' +
+        '<input id="order_source" name="order_source" list="nursery-options" maxlength="150" required value="' +
+        esc(edit ? orderSource(edit) : '') + '"><datalist id="nursery-options">' +
+        nurseries.map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') +
+        '</datalist></div>' +
+        '<div><label for="site_id">Destination site</label><select id="site_id" name="site_id" required>' +
+        '<option value="">Choose a site...</option>' +
+        sites.map(function (s) { return opt(s.site_id, s.site_name, edit && edit.site_id === s.site_id); }).join('') +
+        '</select></div>' +
+        '<div><label for="quantity">Quantity</label><input id="quantity" type="number" name="quantity" min="1" step="1" required value="' +
+        (edit ? esc(edit.quantity) : '') + '"></div>' +
+        '<div><label for="batch_status">Batch status</label><select id="batch_status" name="batch_status" required>' +
+        ORDER_STATUSES.filter(function (s, i) { return !edit || i >= currentStatusIndex; }).map(function (s) {
+            return opt(s.value, s.label, s.value === currentStatus);
+        }).join('') + '</select></div>' +
+        '<div class="full"><label for="notes">Notes</label><input id="notes" name="notes" maxlength="255" value="' +
+        esc(edit ? edit.notes || '' : '') + '"></div>' +
+        '</div><p class="actions"><button class="btn" type="submit">' + (edit ? 'Save changes' : 'Place order') + '</button>' +
+        (edit ? '<a class="btn ghost" href="#/plantings">Cancel</a>' : '') +
+        '</p></form></details>';
 
     return '<div class="pagehead"><div><h1>Plantings</h1><p>' +
-    num(rows.length) + ' planting records</p></div></div>' +
-
-    form +
-
-    '<form class="filters" data-form="filter" data-route="/plantings">' +
-        '<input type="search" name="q" placeholder="Search species, site, planter, ID..." value="' +
+        num(rows.length) + ' seedling order' + (rows.length === 1 ? '' : 's') + '</p></div></div>' +
+        form +
+        '<form class="filters" data-form="filter" data-route="/plantings">' +
+        '<input type="search" name="q" placeholder="Search species, site, status, nursery, ID..." value="' +
         esc(p.q || '') + '">' +
         '<select name="site"><option value="">All sites</option>' +
-        (sites || []).map(function (s) {
-            return opt(s.site_id, s.site_name, p.site === s.site_id);
-        }).join('') +
-        '</select>' +
+        sites.map(function (s) { return opt(s.site_id, s.site_name, p.site === s.site_id); }).join('') + '</select>' +
+        '<select name="status"><option value="">All statuses</option>' +
+        ORDER_STATUSES.map(function (s) { return opt(s.value, s.label, p.status === s.value); }).join('') + '</select>' +
         (role() === 'volunteer'
             ? '<select name="mine"><option value="">All records</option><option value="1"' +
               (p.mine === '1' ? ' selected' : '') + '>My records</option></select>'
             : '') +
         '<button class="btn" type="submit">Filter</button></form>' +
-
-        '<div class="card"><div class="tablewrap">' +
-        '<table class="stack"><thead><tr>' +
-        '<th>ID</th><th>Date</th><th>Species</th><th>Site</th>' +
-        '<th class="num">Planted</th><th class="num">Alive (latest)</th>' +
-        '<th>Planted by</th><th></th></tr></thead><tbody>' +
-
+        '<div class="card"><div class="tablewrap"><table class="stack"><thead><tr>' +
+        '<th>ID</th><th>Order date</th><th>Species</th><th>Site</th><th>Ordered from</th>' +
+        '<th class="num">Quantity</th><th>Status</th><th class="num">Alive (latest)</th><th>Ordered by</th><th></th>' +
+        '</tr></thead><tbody>' +
         (pg.rows.map(function (x) {
             var r = x.r;
-            var isEditing = edit && String(edit.planting_id) === String(r.planting_id);
-
-            if (isEditing) {
-                return '<tr>' +
-                    '<td data-label="ID"><code>' + r.planting_id + '</code></td>' +
-
-                    '<td data-label="Date">' +
-                    '<input type="date" name="planting_date" form="editPlantingForm" required value="' +
-                    String(r.planting_date).slice(0, 10) + '" max="' + today() + '">' +
-                    '</td>' +
-
-                    '<td data-label="Species">' +
-                    esc(x.sp && x.sp.common_name) +
-                    '<br><small class="hint">' + esc(r.batch_id) + '</small></td>' +
-
-                    '<td data-label="Site"><select name="site_id" form="editPlantingForm" required>' +
-                    sites.map(function (s) {
-                        return opt(s.site_id, s.site_name, s.site_id === r.site_id);
-                    }).join('') +
-                    '</select></td>' +
-
-                    '<td class="num" data-label="Planted">' +
-                    '<input type="number" name="quantity" form="editPlantingForm" min="1" required value="' +
-                    r.quantity + '">' +
-                    '</td>' +
-
-                    '<td class="num" data-label="Alive">' +
-                    (x.l ? num(x.l.trees_alive) + ' ' + badge(x.l.health_status) :
-                    '<span class="hint">not monitored</span>') +
-                    '</td>' +
-
-                    '<td data-label="Planted by">' + esc(name(r.planted_by)) + '</td>' +
-
-                    '<td class="actions">' +
-                    '<form id="editPlantingForm" data-form="planting">' +
-                    '<input type="hidden" name="id" value="' + r.planting_id + '">' +
-                    '<button class="btn small" type="submit">Save</button>' +
-                    '<a class="btn small ghost" href="#/plantings">Cancel</a>' +
-                    '</form></td></tr>';
-            }
-
             return '<tr>' +
-                '<td data-label="ID"><code>' + r.planting_id + '</code></td>' +
-                '<td data-label="Date">' + String(r.planting_date).slice(0, 10) + '</td>' +
-                '<td data-label="Species">' + esc(x.sp && x.sp.common_name) +
-                '<br><small class="hint">' + esc(r.batch_id) + '</small></td>' +
-                '<td data-label="Site">' + esc(x.st && x.st.site_name) +
-                '<br><small class="hint">' + esc(x.st && x.st.municipality) + '</small></td>' +
-                '<td class="num" data-label="Planted">' + num(r.quantity) + '</td>' +
-                '<td class="num" data-label="Alive">' +
-                (x.l ? num(x.l.trees_alive) + ' ' + badge(x.l.health_status) :
-                '<span class="hint">not monitored</span>') +
-                '</td>' +
-                '<td data-label="Planted by">' + esc(name(r.planted_by)) + '</td>' +
+                '<td data-label="ID"><code>' + esc(r.planting_id) + '</code></td>' +
+                '<td data-label="Order date">' + esc(String(r.planting_date).slice(0, 10)) + '</td>' +
+                '<td data-label="Species">' + esc(x.sp && x.sp.common_name || r.species_name || '—') +
+                (r.batch_id ? '<br><small class="hint">' + esc(r.batch_id) + '</small>' : '') + '</td>' +
+                '<td data-label="Site">' + esc(x.st && x.st.site_name || r.site_name || '—') +
+                '<br><small class="hint">' + esc(x.st && x.st.municipality || '') + '</small></td>' +
+                '<td data-label="Ordered from">' + esc(x.source || '—') + '</td>' +
+                '<td class="num" data-label="Quantity">' + num(r.quantity) + ' seedlings</td>' +
+                '<td data-label="Status">' + orderStatusBadge(x.status) + '</td>' +
+                '<td class="num" data-label="Alive (latest)">' +
+                (x.status === 'Planted' && x.l ? num(x.l.trees_alive) + ' ' + badge(x.l.health_status) :
+                    x.status === 'Planted' ? '<span class="hint">not monitored</span>' : '<span class="hint">—</span>') + '</td>' +
+                '<td data-label="Ordered by">' + esc(name(r.planted_by)) + '</td>' +
                 '<td class="actions">' +
-                '<a class="btn small ghost" href="#/monitoring?planting=' + r.planting_id + '">Monitor</a>' +
+                (x.status === 'Planted'
+                    ? '<a class="btn small ghost" href="#/monitoring?planting=' + encodeURIComponent(r.planting_id) + '">Monitor</a>'
+                    : '') +
                 (canModify(r.planted_by)
-                    ? '<a class="btn small ghost" href="' +
-                      link('/plantings', { edit: r.planting_id }) +
-                      '">Edit</a><button class="btn small danger" data-del="planting" data-id="' +
-                      r.planting_id +
-                      '" data-confirm="Delete this planting? Seedlings return to stock and its monitoring logs are deleted.">Delete</button>'
+                    ? '<a class="btn small ghost" href="' + link('/plantings', { edit: r.planting_id }) +
+                      '">Edit</a><button class="btn small danger" data-del="planting" data-id="' + esc(r.planting_id) +
+                      '" data-confirm="Delete this seedling order?">Delete</button>'
                     : '') +
                 '</td></tr>';
-        }).join('') || '<tr><td colspan="8" class="empty">No plantings match your filters.</td></tr>') +
-
+        }).join('') || '<tr><td colspan="10" class="empty">No seedling orders match your filters.</td></tr>') +
         '</tbody></table></div>' + pager('/plantings', p, pg.page, pg.pages) + '</div>';
 };
 
@@ -380,15 +352,17 @@ var form = '<details class="card" id="new"' + (edit ? ' open' : '') + '>' +
     var p = P.p, u = user(), edit = p.edit ? by(S.monitoring, 'monitoring_id', p.edit) : null;
     if (edit && !canModify(edit.monitored_by)) edit = null;
     var rows = S.monitoring.slice().sort(function (a, b) { return a.monitor_date < b.monitor_date ? 1 : a.monitor_date > b.monitor_date ? -1 : (a.monitoring_id < b.monitoring_id ? 1 : -1); })
-      .filter(function (l) { var pl = by(S.plantings, 'planting_id', l.planting_id), sp = pl && speciesOfBatch(pl.batch_id); return has([l.monitoring_id, l.planting_id, sp && sp.common_name, name(l.monitored_by)], p.q) && (!p.planting_filter || l.planting_id === p.planting_filter); });
+      .filter(function (l) { var pl = by(S.plantings, 'planting_id', l.planting_id), sp = pl && speciesOfPlanting(pl); return has([l.monitoring_id, l.planting_id, sp && sp.common_name, name(l.monitored_by)], p.q) && (!p.planting_filter || l.planting_id === p.planting_filter); });
     var pg = paginate(rows, p), sel = (edit && edit.planting_id) || p.planting || '';
     var form = '<details class="card" id="new"' + (edit || p.planting ? ' open' : '') + '><summary>' + (edit ? 'Edit visit ' + edit.monitoring_id : '+ Record a monitoring visit') + '</summary><form data-form="monitoring"><input type="hidden" name="id" value="' + (edit ? edit.monitoring_id : '') + '"><div class="fgrid">' +
       '<div class="full"><label for="planting_id">Planting</label><select id="planting_id" name="planting_id" required' + (edit ? ' disabled' : '') + '><option value="">Choose a planting&hellip;</option>' + S.plantings.filter(function (pl) {
+    return orderStatus(pl) === 'Planted';
+}).filter(function (pl) {
     return !p.planting ||
         String(pl.planting_id) === String(p.planting);
 }).slice().sort(function (a, b) {
     return a.planting_date < b.planting_date ? 1 : -1;
-}).slice(0, 150).map(function (pl) { var sp = speciesOfBatch(pl.batch_id), st = by(S.sites, 'site_id', pl.site_id); return opt(pl.planting_id, pl.planting_id + ' · ' + (sp ? sp.common_name : '') + ' · ' + (st ? st.site_name : '') + ' · ' + pl.quantity + ' planted', String(sel) === String(pl.planting_id));}).join('') + '</select></div>' +
+}).slice(0, 150).map(function (pl) { var sp = speciesOfPlanting(pl), st = by(S.sites, 'site_id', pl.site_id); return opt(pl.planting_id, pl.planting_id + ' · ' + (sp ? sp.common_name : '') + ' · ' + (st ? st.site_name : '') + ' · ' + pl.quantity + ' planted', String(sel) === String(pl.planting_id));}).join('') + '</select></div>' +
       '<div><label for="monitor_date">Visit date</label><input id="monitor_date" name="monitor_date" type="date" max="' + today() + '" required value="' + (edit ? edit.monitor_date : today()) + '"></div>' +
       '<div><label for="trees_alive">Trees alive</label><input id="trees_alive" name="trees_alive" type="number" min="0" required value="' + (edit ? edit.trees_alive : '') + '"></div>' +
       '<div><label for="avg_height_cm">Average height (cm)</label><input id="avg_height_cm" name="avg_height_cm" type="number" min="0" step="0.1" required value="' + (edit ? edit.avg_height_cm : '') + '"></div>' +
@@ -397,7 +371,7 @@ var form = '<details class="card" id="new"' + (edit ? ' open' : '') + '>' +
     return '<div class="pagehead"><div><h1>Monitoring logs</h1><p>' + num(rows.length) + ' visit' + (rows.length === 1 ? '' : 's') + ' recorded</p></div></div>' + form +
       '<form class="filters" data-form="filter" data-route="/monitoring"><input type="search" name="q" placeholder="Search species, planting ID, monitor&hellip;" value="' + esc(p.q || '') + '" aria-label="Search"><button class="btn" type="submit">Filter</button></form>' +
       '<div class="card"><div class="tablewrap"><table class="stack"><thead><tr><th>ID</th><th>Date</th><th>Planting</th><th class="num">Alive / planted</th><th class="num">Height</th><th>Health</th><th>By</th><th></th></tr></thead><tbody>' +
-      (pg.rows.map(function (l) { var pl = by(S.plantings, 'planting_id', l.planting_id), sp = pl && speciesOfBatch(pl.batch_id); return '<tr><td data-label="ID"><code>' + l.monitoring_id + '</code></td><td data-label="Date">' + l.monitor_date + '</td><td data-label="Planting">' + l.planting_id + '<br><small class="hint">' + esc(sp && sp.common_name) + '</small></td><td csellass="num" data-label="Alive">' + num(l.trees_alive) + ' / ' + num(pl && pl.quantity) + '</td><td class="num" data-label="Height">' + l.avg_height_cm + ' cm</td><td data-label="Health">' + badge(l.health_status) + '</td><td data-label="By">' + esc(name(l.monitored_by)) + '</td><td class="actions">' +
+      (pg.rows.map(function (l) { var pl = by(S.plantings, 'planting_id', l.planting_id), sp = pl && speciesOfPlanting(pl); return '<tr><td data-label="ID"><code>' + l.monitoring_id + '</code></td><td data-label="Date">' + l.monitor_date + '</td><td data-label="Planting">' + l.planting_id + '<br><small class="hint">' + esc(sp && sp.common_name) + '</small></td><td csellass="num" data-label="Alive">' + num(l.trees_alive) + ' / ' + num(pl && pl.quantity) + '</td><td class="num" data-label="Height">' + l.avg_height_cm + ' cm</td><td data-label="Health">' + badge(l.health_status) + '</td><td data-label="By">' + esc(name(l.monitored_by)) + '</td><td class="actions">' +
         (canModify(l.monitored_by) ? '<a class="btn small ghost" href="' + link('/monitoring', { edit: l.monitoring_id }) + '">Edit</a><button class="btn small danger" data-del="monitoring" data-id="' + l.monitoring_id + '" data-confirm="Delete this monitoring log?">Delete</button>' : '') + '</td></tr>'; }).join('') || '<tr><td colspan="8" class="empty">No monitoring logs found.</td></tr>') + '</tbody></table></div>' + pager('/monitoring', p, pg.page, pg.pages) + '</div>';
   };
 
@@ -781,7 +755,9 @@ pages['/batches'] = function (P) {
 
         '<td class="actions">' +
 
-        (isManager()
+        (isManager() && isOrderBatch(b.batch_id)
+          ? '<span class="hint">Managed from Plantings</span>'
+          : isManager()
           ? '<a class="btn small ghost" href="' +
             link('/batches', { edit: b.batch_id }) +
             '">Edit</a>' +
@@ -809,11 +785,11 @@ pages['/batches'] = function (P) {
 
 
   pages['/reports'] = function () {
-    var ll = latestLogs(), agg = function (keyFn) { var m = {}; S.plantings.forEach(function (pl) { var k = keyFn(pl); if (k == null) return; var o = m[k] || (m[k] = { k: k, n: 0, planted: 0, mp: 0, ma: 0 }); o.n++; o.planted += pl.quantity; var l = ll[pl.planting_id]; if (l) { o.mp += pl.quantity; o.ma += l.trees_alive; } }); return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.planted - a.planted; }); };
+    var ll = latestLogs(), agg = function (keyFn) { var m = {}; S.plantings.forEach(function (pl) { if (orderStatus(pl) !== 'Planted') return; var k = keyFn(pl); if (k == null) return; var o = m[k] || (m[k] = { k: k, n: 0, planted: 0, mp: 0, ma: 0 }); o.n++; o.planted += pl.quantity; var l = ll[pl.planting_id]; if (l) { o.mp += pl.quantity; o.ma += l.trees_alive; } }); return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.planted - a.planted; }); };
     var tbl = function (title, first, rows) { return '<div class="card"><h2>' + title + '</h2><div class="tablewrap"><table class="stack"><thead><tr><th>' + first + '</th><th class="num">Plantings</th><th class="num">Trees planted</th><th class="num">Survival</th></tr></thead><tbody>' + rows.map(function (r) { return '<tr><td data-label="' + first + '">' + esc(r.k) + '</td><td class="num" data-label="Plantings">' + r.n + '</td><td class="num" data-label="Planted">' + num(r.planted) + '</td><td class="num" data-label="Survival">' + pct(r.ma, r.mp) + '</td></tr>'; }).join('') + '</tbody></table></div></div>'; };
-    var unm = S.plantings.filter(function (p) { return !ll[p.planting_id]; }).length;
+    var unm = S.plantings.filter(function (p) { return orderStatus(p) === 'Planted' && !ll[p.planting_id]; }).length;
     return '<div class="pagehead"><div><h1>Reports</h1><p>Survival is computed from the latest monitoring log of each planting. ' + num(unm) + ' planting records have not been monitored yet.</p></div></div>' +
-      tbl('Top species planted', 'Species', agg(function (pl) { var sp = speciesOfBatch(pl.batch_id); return sp && sp.common_name; }).slice(0, 15)) +
+      tbl('Top species planted', 'Species', agg(function (pl) { var sp = speciesOfPlanting(pl); return sp && sp.common_name; }).slice(0, 15)) +
       tbl('By municipality', 'Municipality', agg(function (pl) { var s = by(S.sites, 'site_id', pl.site_id); return s && s.municipality; })) +
       tbl('By site type', 'Site type', agg(function (pl) { var s = by(S.sites, 'site_id', pl.site_id); return s && s.site_type; })) +
       tbl('Top planters', 'Planter', agg(function (pl) { return name(pl.planted_by); }).slice(0, 10));
@@ -890,7 +866,7 @@ pages['/batches'] = function (P) {
   };
 
   // ---------- actions ("transactions": validate everything, then apply all changes together or none)
-  function plantedFrom(bid, except) { return S.plantings.filter(function (p) { return p.batch_id === bid && p.planting_id !== except; }).reduce(function (a, p) { return a + p.quantity; }, 0); }
+  function plantedFrom(bid, except) { return S.plantings.filter(function (p) { return p.batch_id === bid && p.planting_id !== except && orderStatus(p) === 'Planted'; }).reduce(function (a, p) { return a + p.quantity; }, 0); }
 
 // ---------- secure password hashing using PBKDF2
 function bytesToHex(bytes) {
@@ -1047,40 +1023,38 @@ return '/dashboard';
     
 
 planting: async function (f) {
-    var qty = parseInt(f.quantity, 10);
+    var qty = Number(f.quantity);
 
     if (
-        !(qty > 0) ||
+        !Number.isInteger(qty) ||
+        qty <= 0 ||
+        !f.species_id ||
         !f.site_id ||
+        !f.order_source ||
+        !f.order_source.trim() ||
+        f.order_source.trim().length > 150 ||
+        !ORDER_STATUSES.some(function (s) { return s.value === f.batch_status; }) ||
         !f.planting_date ||
         f.planting_date > today()
     ) {
-        flash('error', 'Please complete all required fields with valid values.');
+        flash('error', 'Enter a species, nursery, destination, positive whole quantity, valid status, and valid order date.');
         return null;
     }
 
     try {
-        // EDIT an existing planting record.
         var isEditing = !!f.id;
-
         var url = isEditing
-  ? 'https://tpms-zvee.onrender.com/api/plantings/' + encodeURIComponent(f.id)
-  : 'https://tpms-zvee.onrender.com/api/plantings';
-
-        var payload = isEditing
-            ? {
-                site_id: f.site_id,
-                quantity: qty,
-                planting_date: f.planting_date,
-                notes: f.notes || ''
-            }
-            : {
-                batch_id: f.batch_id,
-                site_id: f.site_id,
-                quantity: qty,
-                planting_date: f.planting_date,
-                notes: f.notes || ''
-            };
+            ? 'https://tpms-zvee.onrender.com/api/plantings/' + encodeURIComponent(f.id)
+            : 'https://tpms-zvee.onrender.com/api/plantings';
+        var payload = {
+            species_id: f.species_id,
+            site_id: f.site_id,
+            quantity: qty,
+            planting_date: f.planting_date,
+            order_source: f.order_source.trim(),
+            batch_status: f.batch_status,
+            notes: f.notes || ''
+        };
 
         var response = await fetch(url, {
             method: isEditing ? 'PUT' : 'POST',

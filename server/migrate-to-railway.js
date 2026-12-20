@@ -130,9 +130,14 @@ async function main() {
                 plantedBy VARCHAR(150) NOT NULL,
                 planted_by_user_id INT DEFAULT NULL,
                 notes VARCHAR(255) DEFAULT NULL,
+                species_id VARCHAR(30) DEFAULT NULL,
+                order_source VARCHAR(150) DEFAULT NULL,
+                batch_status VARCHAR(40) NOT NULL DEFAULT 'Planted',
+                order_managed TINYINT(1) NOT NULL DEFAULT 0,
                 PRIMARY KEY (ID),
                 KEY idx_plantings_batch_id (batch_id),
                 KEY idx_plantings_site_id (site_id),
+                KEY idx_plantings_species_id (species_id),
                 CONSTRAINT fk_plantingsdb_batch FOREIGN KEY (batch_id)
                     REFERENCES batches(batch_id)
                     ON DELETE CASCADE ON UPDATE CASCADE,
@@ -293,6 +298,12 @@ async function main() {
             planted_by_user_id: row.planted_by_user_id == null
                 ? null : userMap.get(Number(row.planted_by_user_id))
         })));
+        await online.query(
+            `UPDATE plantings_db p
+             INNER JOIN batches b ON b.batch_id = p.batch_id
+             SET p.species_id = b.species_id
+             WHERE p.species_id IS NULL`
+        );
 
         await copy('monitoring', [
             'monitoring_id', 'planting_id', 'monitored_by',
